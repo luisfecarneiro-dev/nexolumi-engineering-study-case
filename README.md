@@ -1,12 +1,89 @@
-# NexoLumi CRM — Estudo de caso de engenharia
+![NexoLumi CRM · 07Dev](cover.png)
 
-**Arquitetura SaaS · Sistemas multi-tenant · Mensageria · Confiabilidade · Segurança de aplicações**
+**Português** · [English](README.en.md) &nbsp; / &nbsp; [Luís Felipe Carneiro](https://github.com/luisfecarneiro-dev/luisfecarneiro-dev) · [07Dev](https://07devpagerp.com.br) · [Produto](https://nexolumicrm.app.br)
 
-[English version](README.en.md) · [Produto](https://nexolumicrm.app.br) · [Portfólio](https://07devpagerp.com.br) · [Perfil no GitHub](https://github.com/luisfecarneiro-dev)
+# Como saber se a mensagem chegou?
 
-> **Repositório de estudo de caso, não código-fonte do produto.** Este material foi escrito para explicar escolhas de engenharia, problemas reais e evidências de validação sem expor código proprietário, configurações internas ou dados de clientes.
+Criei o NexoLumi para reunir conversas, contatos e oportunidades comerciais. Na caixa de entrada, a equipe precisa distinguir uma mensagem que o CRM registrou de outra que o destinatário já recebeu.
 
-## Visão geral
+![A mensagem entra na fila. Após uma falha temporária, o provedor aceita a nova tentativa. A entrega aguarda confirmação.](flow-pt.gif)
+
+[Ver sequência estática](flow-pt.png) · Ilustração com dados fictícios.
+
+**Meu papel:** criador e desenvolvedor principal, responsável por desenho técnico, implementação full stack, integrações, evolução do produto, diagnósticos e documentação. O projeto é desenvolvido na 07Dev.
+
+## Testes aprovados por área no relatório de outubro
+
+![Testes aprovados por área no relatório de outubro](evidence-pt.png)
+
+Em 11/10/2026, o relatório interno registrou **6.324 testes locais aprovados**, um ignorado e um pendente no frontend. A decisão daquele candidato foi **NO-GO para Stable**. CI, observação prolongada e piloto ainda estavam pendentes. Os números são históricos e não foram reproduzidos aqui.
+
+[Fonte e metodologia](docs/06-quality-and-release.md)
+
+## Como funciona
+
+### Quem se comunica com o CRM
+
+Visão de contexto inspirada no modelo C4. A equipe trabalha no CRM. Os provedores externos cuidam do transporte das mensagens e da cobrança.
+
+```mermaid
+flowchart TD
+  U["Equipe comercial"] -->|Atende clientes| S["NexoLumi CRM"]
+  S -->|Envia mensagens| P["WhatsApp"]
+  P -->|Informa eventos| S
+  S -->|Gerencia assinaturas| B["Stripe"]
+  S -->|Solicita assistência| I["Serviço de IA opcional"]
+```
+
+<details>
+<summary><strong>Da fila à entrega</strong></summary>
+
+O CRM registra a intenção de envio antes de chamar o provedor. O aceite do provedor ainda deixa a entrega em aberto. O exemplo abaixo usa uma falha temporária conhecida.
+
+```mermaid
+sequenceDiagram
+  participant A as Aplicação
+  participant Q as Outbox
+  participant W as Worker
+  participant P as Provedor
+  A->>Q: Persistir intenção
+  Q-->>A: Na fila
+  W->>Q: Reservar envio
+  W->>P: Enviar
+  alt Falha temporária confirmada
+    P-->>W: Indisponível
+    W->>Q: Agendar tentativa limitada
+  else Aceite
+    P-->>W: Aceito
+    W->>Q: Registrar aceite
+    P-->>A: Evento de entrega posterior
+  end
+```
+
+</details>
+
+<details>
+<summary><strong>Como separar duas empresas</strong></summary>
+
+A aplicação verifica a identidade e a permissão no workspace. As políticas de linha do PostgreSQL acrescentam uma segunda verificação. O desenho mostra a leitura de dados por um usuário comum.
+
+```mermaid
+flowchart TD
+  A["Usuário do workspace A"] --> B{"Permissão no workspace?"}
+  B -->|Não| C["Negar acesso"]
+  B -->|Sim| D["Consulta com RLS"]
+  D --> E["Linhas permitidas de A"]
+  D -.-> F["Linhas de B ficam de fora"]
+```
+
+</details>
+
+## Análise técnica completa
+
+<details>
+<summary>Contexto, arquitetura, decisões e evidências</summary>
+
+### Visão geral
 
 O **NexoLumi CRM** é um produto SaaS próprio voltado à gestão comercial e ao relacionamento com clientes. O escopo de desenvolvimento abrange workspaces, contatos, oportunidades, inbox de mensagens, integrações com WhatsApp, automações, recursos de IA, assinaturas e PWA.
 
@@ -14,13 +91,13 @@ O **NexoLumi CRM** é um produto SaaS próprio voltado à gestão comercial e ao
 
 **Status em 11/10/2026:** produto publicado e em preparação para a versão estável. O relatório interno de release registra testes locais e verificações importantes aprovados, mas **a decisão final para Stable é NO-GO** enquanto CI, monitoramento prolongado e validação final com usuários/provedores não estiverem concluídos. Este estudo de caso não afirma que o software está livre de falhas.
 
-## O problema de engenharia
+### O problema de engenharia
 
 Uma ferramenta comercial com comunicação por mensagens não pode depender de uma única requisição HTTP bem-sucedida. É preciso lidar com indisponibilidade de provedores, mensagens repetidas, sincronização entre canais, arquivos de mídia, permissões de equipes, cobrança recorrente e dados de organizações diferentes — tudo sem perder a rastreabilidade operacional.
 
 O desafio foi estruturar um produto com interface responsiva e serviços especializados, sem transformar integração externa em ponto único de falha silenciosa.
 
-## Stack utilizada no projeto
+### Stack utilizada no projeto
 
 | Área | Tecnologias utilizadas |
 | --- | --- |
@@ -34,7 +111,7 @@ O desafio foi estruturar um produto com interface responsiva e serviços especia
 
 As bibliotecas e a topologia evoluem ao longo do projeto; esta tabela é uma síntese arquitetural, não um inventário de produção em tempo real.
 
-## Arquitetura em alto nível
+### Arquitetura em alto nível
 
 ```mermaid
 flowchart TD
@@ -53,7 +130,7 @@ flowchart TD
 
 *Diagrama conceitual resumido; não representa endpoints, redes, segredos ou topologia operacional completa.*
 
-## Decisões técnicas com maior valor
+### Decisões técnicas com maior valor
 
 1. **Isolamento por organização.** Identidade, permissões e fronteiras de dados foram tratadas como requisitos de arquitetura, incluindo políticas RLS e testes de isolamento.
 2. **Mensageria durável.** O processamento assíncrono usa conceitos de outbox, retry e idempotência para que uma falha de provedor não signifique, por definição, perda silenciosa da intenção de envio.
@@ -63,7 +140,7 @@ flowchart TD
 
 Veja [decisões arquiteturais](docs/03-decisions.md) e [confiabilidade da mensageria](docs/04-messaging-reliability.md).
 
-## Evidências e limitações
+### Evidências e limitações
 
 O registro interno de qualidade associado ao candidato de release analisado em **11/10/2026** informa:
 
@@ -73,6 +150,8 @@ O registro interno de qualidade associado ao candidato de release analisado em *
 - **Ainda não é uma certificação pública nem um lançamento Stable aprovado.** As evidências completas estão em repositório privado; os números são transcritos de relatórios internos, não reexecutados neste repositório.
 
 Leia [qualidade e política de evidências](docs/06-quality-and-release.md) para a separação entre *implementado*, *testado*, *observado* e *pendente*.
+
+</details>
 
 ## Documentação do estudo de caso
 
@@ -91,11 +170,14 @@ Leia [qualidade e política de evidências](docs/06-quality-and-release.md) para
 
 Não há código-fonte original do NexoLumi, credenciais, segredos, logs de usuários, dumps de bancos, diagramas de rede internos, identificadores de contas, tokens ou configurações de produção. Os exemplos são explicativos e **não podem ser interpretados como código executado em produção**.
 
-## Autor
+Demonstração independente em memória com dados fictícios. Execute com Node.js 24.
 
-**Luís Felipe Guimarães Isaías Carneiro** — Desenvolvedor Full Stack · 07Dev  
-[GitHub](https://github.com/luisfecarneiro-dev) · [Portfólio](https://07devpagerp.com.br)
+```sh
+node --test demo.test.mjs
+```
 
-Última consolidação do estudo: **11 de outubro de 2026**. Consulte [NOTICE.md](NOTICE.md) para escopo de uso e propriedade intelectual.
+---
 
-**Publishing instructions:** [PUBLISHING.md](PUBLISHING.md).
+**Luís Felipe Guimarães Isaías Carneiro** · [07Dev](https://07devpagerp.com.br) · [Autoria e uso](NOTICE.md)
+
+Outros estudos · [Capivara Lanches](https://github.com/luisfecarneiro-dev/capivara-commerce-engineering-case-study) · [Take Burguer & João Gastrobar](https://github.com/luisfecarneiro-dev/take-joao-case-study) · [Glamour Acessórios](https://github.com/luisfecarneiro-dev/glamour-acessorios-case-study) · [Olhar Sem Barreiras](https://github.com/luisfecarneiro-dev/olhar-sem-barreiras-case-study)
